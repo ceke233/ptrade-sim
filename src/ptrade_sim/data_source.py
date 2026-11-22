@@ -19,6 +19,7 @@ from __future__ import annotations
 import contextlib
 import re
 import threading
+import warnings
 from pathlib import Path
 from typing import ClassVar
 
@@ -243,7 +244,16 @@ class DuckDBSource:
         """
         preview = " ".join(sql.split())[:120]
         try:
-            return self._con().execute(sql, params).pl()
+            # duckdb 2.0 移除了结果对象 .pl() 与 fetch_arrow_table()，改用
+            # to_arrow_table() 再转 polars；execute() 会消费完结果，不受
+            # _table_exists 里 fetchone() 残留的未完成结果影响（con.sql() 会冲突）。
+            # 屏蔽 duckdb 的「多拷贝一次」提示：con.sql() 在本项目有连接冲突问题，
+            # 且长回测里逐查询刷屏会淹没真正的告警。
+            with warnings.catch_warnings():
+                warnings.filterwarnings(
+                    "ignore", message="Arrow output on a DB-API result makes an extra copy"
+                )
+                return pl.from_arrow(self._con().execute(sql, params).to_arrow_table())
         except Exception as exc:
             logger.warning(f"DuckDB 查询失败，按无数据返回：{preview} —— {exc}")
             self._note_error(preview, exc)

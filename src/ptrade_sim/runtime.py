@@ -1236,6 +1236,9 @@ class BacktestEngine:
             close = float(bar[3]) if bar is not None else float(row["close"])
         else:
             close = float(row["close"])
+        # ← 唯一改动：分钟 bar 是 float32（如 6.27 存成 6.26999998），按 A 股
+        #   最小报价精度 0.001 归一化后再与 Decimal 涨跌停价精确比较。
+        close = round(float(close), 3)
         if close >= up:
             return 1
         if close <= down:
@@ -1351,11 +1354,13 @@ class BacktestEngine:
         down = limit_price(daily["preclose"], -pct)
         bar = self._bar_now(code)
         # 一字板 = 全天最高=最低（无波动）
+        # ← 唯一改动：分钟 bar 是 float32（如涨停价 6.27 存成 6.26999998），按 A 股
+        #   最小报价精度 0.001 归一化后再与 Decimal 涨跌停价精确比较。
         if (
             self._limit_mode != "UNLIMITED"
             and bar is not None
-            and float(bar[1]) == float(bar[2])
-            and (float(bar[3]) >= up or float(bar[3]) <= down)
+            and round(float(bar[1]), 3) == round(float(bar[2]), 3)
+            and (round(float(bar[3]), 3) >= up or round(float(bar[3]), 3) <= down)
         ):
             self._reject(code, amount, "一字涨跌停无法成交")
             return None
@@ -1599,21 +1604,24 @@ class BacktestEngine:
             f_today = self.feed.adj_factor(self._day_str, code)
             f_prev = self.feed.adj_factor(prev_ds, code) if prev_ds else None
             if f_today and f_prev and not math.isclose(f_today, f_prev, rel_tol=1e-9):
-                ratio = f_today / f_prev
-                new_amount = round(pos.total_amount * ratio)
-                # 现金分红：昨收 × ratio - 今日 pre_close（反推每股分红）
-                y_close = self.feed.daily_close(prev_ds, code) if prev_ds else None
+                # ← 唯一改动：股数不变，除权价差计入现金（资产），不再改 total_amount。
+                # 昨收 - 今日除权参考价(preclose) = 每股现金红利；送转部分由价格自然除权反映，
+                # 股数保持真实持有量，避免 round 出零股导致整百卖单清不掉、幽灵持仓虚增资产。
+                prev_close = self.feed.daily_close(prev_ds, code) if prev_ds else None
+                today_pre = None
                 today_row = self.feed.daily_row(self._day_str, code)
-                if y_close and today_row:
-                    dividend = y_close * ratio - float(today_row["preclose"])
-                    if dividend > 0:
-                        pf._cash += new_amount * dividend
-                        logger.info(
-                            f"除权除息：{code} 因子 {f_prev}->{f_today}，"
-                            f"数量 {pos.total_amount}->{new_amount}，分红入账 {new_amount * dividend:.2f}"
-                        )
-                pos.total_amount = new_amount
-                pos.avg_cost = pos.avg_cost / ratio if ratio else pos.avg_cost
+                if today_row:
+                    today_pre = today_row.get("preclose")
+                if prev_close is not None and today_pre is not None:
+                    cash_dividend = pos.total_amount * (float(prev_close) - float(today_pre))
+                    self.portfolio._cash += cash_dividend
+                    # 持仓成本按每股红利下调，维持盈亏口径连续（股数不变）
+                    per_share = float(prev_close) - float(today_pre)
+                    pos.avg_cost = max(0.0, pos.avg_cost - per_share)
+                    logger.info(
+                        f"除权除息：{code} 因子 {f_prev}->{f_today}，"
+                        f"现金 +{cash_dividend:.2f}（{pos.total_amount}股 × {per_share:.4f}）"
+                    )
         # 2) T+1 恢复：昨日买入今日可卖
         for pos in pf.positions.values():
             pos.today_amount = 0

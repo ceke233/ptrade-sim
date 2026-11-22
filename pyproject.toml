@@ -25,6 +25,7 @@ dependencies = [
     "pyarrow",
     "loguru",
     "tqdm",
+    "backtrader>=1.9.78.123",
 ]
 
 [project.optional-dependencies]

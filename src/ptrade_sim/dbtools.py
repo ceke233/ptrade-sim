@@ -86,7 +86,8 @@ def _tables(con) -> set[str]:
 
 def _rows(con, name: str) -> int | None:
     try:
-        return con.sql(f'SELECT count(*) FROM "{name}"').fetchone()[0]
+        # duckdb 2.0：relation 无 fetchone()，聚合查询改 fetchall()[0]（必有一行）
+        return con.sql(f'SELECT count(*) FROM "{name}"').fetchall()[0][0]
     except Exception:
         return None
 
@@ -317,10 +318,11 @@ def verify(con, years: list[int] | None = None, only: set[str] | None = None) ->
             if only and t.name not in only:
                 continue
             try:
-                r = con.sql(
+                rows = con.sql(
                     f'SELECT min(date), max(date) FROM "{t.name}" '
                     f"WHERE date >= '{lo}' AND date <= '{hi}'"
-                ).fetchone()
+                ).fetchall()
+                r = rows[0] if rows else None
                 if r and r[0]:
                     print(f"    {t.name:<24} {r[0]} ~ {r[1]}")
             except Exception as exc:
@@ -488,7 +490,7 @@ def verify_equivalence(
             p = _part(src_dir, t.name, ds)
             if not p.exists():
                 continue
-            n_d = con.sql(f"SELECT count(*) FROM \"{t.name}\" WHERE date='{ds}'").fetchone()[0]
+            n_d = con.sql(f"SELECT count(*) FROM \"{t.name}\" WHERE date='{ds}'").fetchall()[0][0]
             n_p = pl.scan_parquet(p).select(pl.len()).collect().item()
             ok = n_d == n_p
             bad += 0 if ok else 1
@@ -509,10 +511,11 @@ def verify_equivalence(
             if row.height == 0:
                 continue
             r = row.to_dicts()[0]
-            q = con.sql(
+            q_rows = con.sql(
                 f"SELECT {', '.join(chr(34) + c + chr(34) for c in dc.DAILY_STOCK.columns)} "
                 f"FROM ashare_1d_stock WHERE code='{code}' AND date='{ds}'"
-            ).fetchone()
+            ).fetchall()
+            q = q_rows[0] if q_rows else None
             if q is None:
                 print(f"  ✗ 日线 {code} {ds}: DuckDB 无此行")
                 bad += 1
@@ -546,7 +549,7 @@ def verify_equivalence(
         )
         agg_d = con.sql(
             f"SELECT sum(volume), sum(money) FROM ashare_1m_stock WHERE date='{ds}'"
-        ).fetchone()
+        ).fetchall()[0]
         ok = True
         for name, a, b in zip(("volume", "money"), agg_p, agg_d, strict=False):
             rel = abs(float(a) - float(b)) / max(abs(float(a)), 1.0)

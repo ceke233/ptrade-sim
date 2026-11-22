@@ -268,7 +268,8 @@ def _db_inventory(con, years: list[int]) -> list[dict]:
         }
         if t.name in have:
             try:
-                item["rows"] = con.sql(f'SELECT count(*) FROM "{t.name}"').fetchone()[0]
+                # duckdb 2.0：relation 无 fetchone()，聚合查询改 fetchall()[0]（必有一行）
+                item["rows"] = con.sql(f'SELECT count(*) FROM "{t.name}"').fetchall()[0][0]
             except Exception:
                 item["rows"] = None
             cols = {
@@ -282,10 +283,11 @@ def _db_inventory(con, years: list[int]) -> list[dict]:
             item["columns_extra"] = sorted(cols - set(t.columns))
             if "date" in t.columns:
                 try:
-                    r = con.sql(
+                    rows = con.sql(
                         f'SELECT min(date), max(date) FROM "{t.name}" '
                         f"WHERE date >= '{lo}' AND date <= '{hi}'"
-                    ).fetchone()
+                    ).fetchall()
+                    r = rows[0] if rows else None
                     if r and r[0]:
                         item["date_range"] = [r[0], r[1]]
                 except Exception as exc:
